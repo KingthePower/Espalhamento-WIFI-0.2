@@ -1,0 +1,120 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Espelhamento</title>
+<style>body{margin:0;background:#111;color:#fff;text-align:center;font-family:sans-serif}
+button,select,input{font-size:16px;padding:8px;margin:2px}img{max-width:100vw;max-height:75vh;touch-action:none;user-select:none}
+#msg{min-height:1.4em;color:#fc6}a{color:inherit}</style>
+<div><button data-k="back">Voltar</button><button data-k="home">Início</button><button data-k="recents">Recentes</button><button data-k="notif">Avisos</button><button data-k="lock">Bloquear</button><button data-k="down">Vol −</button><button data-k="up">Vol +</button></div>
+<div><button id="play">Ouvir som</button><button id="mute">Parar som</button><button id="only">Só som</button><button id="full">Tela cheia</button>
+<a href="/shot" download="tela.jpg"><button>Foto da tela</button></a>
+<select id="q" aria-label="Qualidade"><option value="0">Leve</option><option value="1" selected>Média</option><option value="2">Alta</option></select></div>
+<div><input id="t" placeholder="Texto para o celular"><button id="send">Enviar</button></div>
+<div id="msg" role="status"></div>
+<img id="v" alt="Tela do celular" draggable="false">
+<script>
+const $ = id => document.getElementById(id);
+const v = $('v'), msg = $('msg');
+let start = null, offline = false, wantSound = false, ctx = null, abort = null, note;
+
+function say(text, keep) {
+  clearTimeout(note);
+  msg.textContent = text;
+  if (!keep && text) note = setTimeout(() => msg.textContent = '', 4000);
+}
+let queue = Promise.resolve();
+function go(url) {
+  // Em fila, para que os comandos cheguem na ordem.
+  queue = queue.then(async () => {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      if (r.status === 401) location.reload();
+      else if (!r.ok) say(await r.text() || 'Falha no comando.');
+    } catch (e) { say('Sem resposta do celular.'); }
+  });
+}
+function video() { if (!v.hidden) v.src = '/video?n=' + Date.now(); }
+
+document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => go('/key?k=' + b.dataset.k));
+$('q').onchange = e => go('/quality?q=' + e.target.value);
+$('send').onclick = () => go('/text?s=' + encodeURIComponent($('t').value));
+$('t').onkeydown = e => { if (e.key === 'Enter') $('send').click(); };
+$('full').onclick = () => {
+  if (document.documentElement.requestFullscreen) document.documentElement.requestFullscreen();
+  else say('Tela cheia não disponível neste navegador.');
+};
+
+const clamp = n => Math.min(1, Math.max(0, n)).toFixed(4);
+const pos = e => { const r = v.getBoundingClientRect(); return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)]; };
+v.onpointerdown = e => { if (e.button !== 0) return; v.setPointerCapture(e.pointerId); start = [...pos(e), Date.now()]; };
+v.onpointercancel = () => start = null;
+v.onpointerup = e => {
+  if (!start) return;
+  const [a, b] = pos(e);
+  go(`/touch?x=${start[0]}&y=${start[1]}&a=${a}&b=${b}&t=${Date.now() - start[2]}`);
+  start = null;
+};
+
+function stopSound() {
+  if (abort) abort.abort();
+  if (ctx) ctx.close();
+  abort = ctx = null;
+}
+// PCM 16 bits estéreo tocado direto, com pouco atraso.
+async function sound() {
+  stopSound();
+  const mine = abort = new AbortController();
+  const out = ctx = new (window.AudioContext || window.webkitAudioContext)();
+  try {
+    const r = await fetch('/audio', { signal: mine.signal });
+    if (!r.ok) { say(await r.text()); return; }
+    const reader = r.body.getReader();
+    let rest = new Uint8Array(0), header = 44, at = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let data = new Uint8Array(rest.length + value.length);
+      data.set(rest); data.set(value, rest.length);
+      const skip = Math.min(header, data.length);
+      header -= skip; data = data.subarray(skip);
+      const frames = Math.floor(data.length / 4);
+      rest = data.slice(frames * 4);
+      if (!frames) continue;
+      const buffer = out.createBuffer(2, frames, 44100);
+      const view = new DataView(data.buffer, data.byteOffset, frames * 4);
+      for (let c = 0; c < 2; c++) {
+        const channel = buffer.getChannelData(c);
+        for (let i = 0; i < frames; i++) channel[i] = view.getInt16(i * 4 + c * 2, true) / 32768;
+      }
+      if (at < out.currentTime || at > out.currentTime + 0.5) at = out.currentTime + 0.08;
+      const node = out.createBufferSource();
+      node.buffer = buffer; node.connect(out.destination); node.start(at);
+      at += buffer.duration;
+    }
+  } catch (e) {
+    if (e.name !== 'AbortError') say('Áudio interrompido.');
+  }
+}
+$('play').onclick = () => { wantSound = true; sound(); };
+$('mute').onclick = () => { wantSound = false; stopSound(); };
+$('only').onclick = () => {
+  if (v.hidden) { v.hidden = false; $('only').textContent = 'Só som'; video(); }
+  else { v.hidden = true; v.removeAttribute('src'); $('only').textContent = 'Mostrar tela'; wantSound = true; sound(); }
+};
+
+async function watch() {
+  try {
+    const r = await fetch('/status', { signal: AbortSignal.timeout(4000) });
+    if (r.status === 401) { location.reload(); return; }
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const s = await r.json();
+    $('q').value = s.quality;
+    if (offline) { offline = false; say('Reconectado.'); video(); if (wantSound) sound(); }
+  } catch (e) {
+    offline = true;
+    say('Conexão perdida. Tentando reconectar…', true);
+  }
+  setTimeout(watch, 2000);
+}
+v.onerror = () => setTimeout(video, 2000);
+video();
+watch();
+</script>

@@ -1,2 +1,3 @@
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
-  android:canPerformGestures="true" android:accessibilityFeedbackType="feedbackGeneric"/>
+  android:description="@string/touch_description"
+  android:canPerformGestures="true" android:canRetrieveWindowContent="true" android:accessibilityFeedbackType="feedbackGeneric"/>

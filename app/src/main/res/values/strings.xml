@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">Espelhamento</string>
+  <string name="touch_description">Permite que um navegador autenticado com o PIN toque na tela, use os botões do sistema e digite texto enquanto o espelhamento estiver ativo.</string>
+</resources>
